@@ -1,15 +1,11 @@
-gain_kontext.csv
 human_gen_05
 human_gen_06
 human_real_04
 human_real_05
-_pairs
 smooth_gen_04
 smooth_gen_08
 smooth_real_05
 smooth_real_08
-summary.csv
-summary_table.csv
 textured_gen_01
 textured_gen_07
 textured_real_07
