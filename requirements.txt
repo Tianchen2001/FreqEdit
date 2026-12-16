@@ -8,3 +8,9 @@ Pillow
 accelerate==1.10.1
 PyWavelets
 torchvision
+pandas
+scipy
+scikit-image
+lpips
+openai
+datasets

@@ -525,20 +525,9 @@ class FreqEditKontextPipeline(FluxKontextPipeline):
                     )[0]
 
                     source_noise_pred = source_noise_pred[:, : latents.size(1)]
-                    controller.log_qg(i, self._unpack_latents(source_noise_pred - noise_pred, height, width,
-                                                              self.vae_scale_factor))  # diagnostics only
                     noise_pred = noise_pred + controller.cfg.qg_lambda * (source_noise_pred - noise_pred)
 
-                # detail-energy matching of the predicted clean latent (study addition, off by default)
-                if controller.hf_match(i):
-                    ref = image_latents if controller.cfg.hf_match_ref == "xk" else source_image_latents
-                    if ref is None:
-                        raise ValueError("hf_match_ref='x1' needs source_image")
-                    unpack = lambda t: self._unpack_latents(t, height, width, self.vae_scale_factor)
-                    v_matched = controller.match(i, unpack(noise_pred), unpack(latents), unpack(ref))
-                    noise_pred = self._pack_latents(v_matched, batch_size, num_channels_latents, height//8, width//8)
 
-                    
                 latents_dtype = latents.dtype
                 latents = self.scheduler.step(noise_pred, t, latents, return_dict=False)[0]
 
@@ -563,7 +552,6 @@ class FreqEditKontextPipeline(FluxKontextPipeline):
 
 
         self._current_timestep = None
-        self.freqedit_log = controller.log  # per-step diagnostics, filled only when freqedit_config.log_bands
 
         if output_type == "latent":
             image = latents

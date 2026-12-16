@@ -1,7 +1,7 @@
 """Unified multi-turn editing runner for FreqEdit (Kontext / Qwen, native / FreqEdit).
 
 Replaces run_FreqEditKontext.py, run_FreqEditQwen.py, run_nativeKontext.py, run_nativeQwen.py.
-Put this file in FreqEdit/src/ and run from there.
+Lives in FreqEdit/src/experiments/; run it from FreqEdit/src/.
 
 Output layout:
     {out_root}/{image_name}/{model}_{method}[_{tag}]/
@@ -11,19 +11,14 @@ Output layout:
         log.json           prompts, seeds and time per turn
 
 Examples:
-    python run_chain.py --model kontext --method native   --image ../example_data/img_1.png --prompt-idx 1
-    python run_chain.py --model kontext --method freqedit --image ../example_data/img_4.png --prompt-file prompts_pears.txt
-    python run_chain.py --model kontext --method freqedit --image ../example_data/img_4.png --prompt-file prompts_pears.txt \
+    python experiments/run_chain.py --model kontext --method native   --image ../example_data/img_1.png --prompt-idx 1
+    python experiments/run_chain.py --model kontext --method freqedit --image ../example_data/img_1.png --prompt-idx 1 \
         --qg-lambda 0 --tag noQG
 
-Study additions (Kontext only):
+Study addition (Kontext only):
     --latent-chain      pass each output latent straight to the next turn as the context latent, so the chain
                         is encoded once (turn 1) instead of decode -> 8-bit PNG -> encode every turn. PNGs are
                         still decoded and saved for evaluation; latents are saved as latent_XX.pt for resume.
-    --hf-match-start    detail-energy matching of the predicted clean latent on the tail steps
-                        (see pipelines/freqedit_core.py, match_band_energy). Needs --method freqedit; with
-                        --inject-time-scale 0 --qg-lambda 0 it runs on top of native Kontext.
-    --log-bands         save per-step band energies of the QG correction and matching gains to bands_log.json
 """
 import argparse
 import datetime
@@ -36,7 +31,9 @@ import time
 import torch
 from diffusers.utils import load_image
 
-sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(os.path.join(_here, ".."))        # src/, for pipelines and utils
+sys.path.append(os.path.join(_here, "..", ".."))  # repo root, for example_data
 
 # FreqEdit defaults used in the released run scripts (the pipeline signatures have different defaults)
 DEFAULTS = {
@@ -58,7 +55,7 @@ def parse_args():
     g.add_argument("--prompt-idx", type=int, help="1-based index into example_data/param_prompts.py")
 
     # output
-    ap.add_argument("--out-root", default="output")
+    ap.add_argument("--out-root", default="../outputs/output")
     ap.add_argument("--name", default=None, help="image folder name (default: image file stem)")
     ap.add_argument("--tag", default="", help="suffix for the run folder, e.g. noQG, mid30")
     ap.add_argument("--overwrite", action="store_true")
@@ -97,14 +94,6 @@ def parse_args():
     # study additions (Kontext only)
     ap.add_argument("--latent-chain", action="store_true",
                     help="pass the output latent to the next turn instead of decode -> PNG -> encode")
-    ap.add_argument("--hf-match-start", type=float, default=None, help="e.g. 0.7; off when not given")
-    ap.add_argument("--hf-match-end", type=float, default=1.0)
-    ap.add_argument("--hf-match-bands", default="D1,D2")
-    ap.add_argument("--hf-match-ref", choices=["xk", "x1"], default="xk")
-    ap.add_argument("--hf-match-mode", choices=["global", "local"], default="global")
-    ap.add_argument("--hf-match-window", type=int, default=8)
-    ap.add_argument("--hf-match-max-gain", type=float, default=1.0)
-    ap.add_argument("--log-bands", action="store_true")
 
     # memory
     ap.add_argument("--offload", choices=["auto", "on", "off"], default="auto",
@@ -166,13 +155,6 @@ def freqedit_config(args):
     )
     if args.model == "kontext":
         cfg.qg_start, cfg.qg_end, cfg.qg_lambda = pick("qg_time_scale"), args.qg_end, pick("qg_lambda")
-        if args.hf_match_start is not None:
-            cfg.hf_match_start, cfg.hf_match_end = args.hf_match_start, args.hf_match_end
-            cfg.hf_match_bands = tuple(args.hf_match_bands.split(","))
-            cfg.hf_match_ref, cfg.hf_match_mode = args.hf_match_ref, args.hf_match_mode
-            cfg.hf_match_window, cfg.hf_match_max_gain = args.hf_match_window, args.hf_match_max_gain
-            cfg.check_hf_match()
-        cfg.log_bands = args.log_bands
     cfg.bands()  # validate the band names before loading the model
     return cfg
 
@@ -213,11 +195,8 @@ def decode_latent(pipe, lat):
 def main():
     args = parse_args()
     prompts = load_prompts(args)
-    if args.model != "kontext" and (args.latent_chain or args.hf_match_start is not None or args.log_bands):
-        raise ValueError("--latent-chain, --hf-match-* and --log-bands are implemented for Kontext only")
-    if args.method == "native" and (args.hf_match_start is not None or args.log_bands):
-        raise ValueError("--hf-match-* / --log-bands need --method freqedit "
-                         "(use --inject-time-scale 0 --qg-lambda 0 to run them on top of native Kontext)")
+    if args.model != "kontext" and args.latent_chain:
+        raise ValueError("--latent-chain is implemented for Kontext only")
 
     name = args.name or os.path.splitext(os.path.basename(args.image))[0]
     run = f"{args.model}_{args.method}" + (f"_{args.tag}" if args.tag else "")
@@ -301,12 +280,6 @@ def main():
             current = out[0]
             current.save(os.path.join(out_dir, f"turn_{k:02d}.png"))
         log["turn_seconds"][k] = round(time.time() - t0, 1)
-        if args.log_bands:
-            path = os.path.join(out_dir, "bands_log.json")
-            bl = json.load(open(path)) if os.path.exists(path) else {}
-            bl[str(k)] = pipe.freqedit_log
-            with open(path, "w") as f:
-                json.dump(bl, f)
         with open(cfg_path, "w") as f:
             json.dump(log, f, indent=2)
         print(f"saved turn_{k:02d}.png ({log['turn_seconds'][k]} s)")

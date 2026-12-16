@@ -8,7 +8,7 @@ Output layout matches run_chain.py, so eval_chain.py / summarize.py work unchang
     {out_root}/{image_name}/{model}_vae/turn_00.png ... turn_10.png, params.json
 
 Run from FreqEdit/src:
-    python vae_chain.py --model kontext --images ../data/real/images/*.png ../data/generated/images/*.png --out-root output_vae
+    python experiments/vae_chain.py --model kontext --images ../data/real/images/*.png ../data/generated/images/*.png --out-root ../outputs/output_vae
 """
 import argparse
 import json

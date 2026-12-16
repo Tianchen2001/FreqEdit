@@ -9,7 +9,7 @@ import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from utils import adaptive_weight, correct_with_wavelet_guidance, dwt_pyramid  # noqa: E402
-from pipelines.freqedit_core import FreqEditConfig, FreqEditController, blend_bands, match_band_energy  # noqa: E402
+from pipelines.freqedit_core import FreqEditConfig, FreqEditController, blend_bands  # noqa: E402
 
 torch.manual_seed(0)
 B, C, H, W = 1, 16, 64, 64
@@ -127,62 +127,6 @@ def test_loop_matches_released():
                              levels=p["levels"], qg_start=p["QG_time_scale"], qg_lambda=p["QG_lambda"])
         new = refactored_loop(vs, z0, zref, sigmas, n, cfg)
         assert torch.equal(old, new), p
-
-
-def test_hf_match_off_by_default():
-    ctl = FreqEditController(FreqEditConfig(), 28, torch.linspace(1, 0, 29), rand())
-    assert not any(ctl.hf_match(i) for i in range(28))
-    ctl = FreqEditController(FreqEditConfig(hf_match_start=0.7), 28, torch.linspace(1, 0, 29), rand())
-    assert [i for i in range(28) if ctl.hf_match(i)] == list(range(19, 28))
-
-
-def test_hf_match_identity_when_ref_is_x0():
-    # reference = the predicted clean latent itself -> every gain is 1 -> v unchanged
-    v, z, sigma = rand(), rand(), 0.3
-    for mode in ("global", "local"):
-        out, gains = match_band_energy(v, z, sigma, z - sigma * v, mode=mode)
-        assert torch.allclose(out, v, atol=1e-5), mode
-        assert all(abs(g - 1) < 1e-4 for g in gains.values()), (mode, gains)
-
-
-IN = (Ellipsis, slice(6, -6), slice(6, -6))  # interior coefficients: db4 with symmetric padding is redundant,
-                                            # so a band change leaks into the other bands only at the border
-
-
-def test_hf_match_only_attenuates_and_keeps_ll():
-    from utils import dwt_pyramid
-    v, z, sigma = rand(), rand(), 0.3
-    x0 = z - sigma * v
-    ref = 0.5 * x0  # half the energy in every band
-    for mode in ("global", "local"):
-        out, gains = match_band_energy(v, z, sigma, ref, bands=("D1", "D2"), mode=mode)
-        p_old, p_new = dwt_pyramid(x0, 2, "db4"), dwt_pyramid(z - sigma * out, 2, "db4")
-        assert torch.allclose(p_new[0][IN], p_old[0][IN], atol=1e-4), mode           # LL untouched
-        for i in (1, 2):
-            ratio = p_new[i][IN].pow(2).mean() / p_old[i][IN].pow(2).mean()
-            assert abs(ratio - 0.25) < 0.05, (mode, i, ratio.item())                 # energy x 0.25
-        # a reference with MORE energy must not amplify when max_gain = 1
-        out2, gains2 = match_band_energy(v, z, sigma, 3 * x0, mode=mode)
-        assert torch.allclose(out2, v, atol=1e-5) and all(g <= 1 + 1e-6 for g in gains2.values()), mode
-
-
-def test_hf_match_band_selection():
-    from utils import dwt_pyramid
-    v, z, sigma = rand(), rand(), 0.3
-    x0 = z - sigma * v
-    out, _ = match_band_energy(v, z, sigma, 0.5 * x0, bands=("D2",))
-    p_old, p_new = dwt_pyramid(x0, 2, "db4"), dwt_pyramid(z - sigma * out, 2, "db4")
-    assert torch.allclose(p_new[2][IN], p_old[2][IN], atol=1e-4)      # pyramid index 2 = D1, not selected
-    assert p_new[1][IN].pow(2).mean() < 0.3 * p_old[1][IN].pow(2).mean()  # D2 attenuated
-
-
-def test_hf_match_config_validation():
-    for bad in (dict(hf_match_bands=("D3",)), dict(hf_match_ref="x2"), dict(hf_match_mode="x")):
-        try:
-            FreqEditController(FreqEditConfig(hf_match_start=0.7, **bad), 28, torch.linspace(1, 0, 29), rand())
-        except ValueError:
-            continue
-        raise AssertionError(bad)
 
 
 if __name__ == "__main__":
