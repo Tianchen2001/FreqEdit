@@ -8,6 +8,8 @@ everything that decides *what* FreqEdit does at a step lives here:
                         are pulled toward the reference velocity
     FreqEditController  per-call state: which steps inject / run QG, the corrected velocity,
                         and the accumulated path compensation
+    match_band_energy() tail-step detail-energy matching of the predicted clean latent (study addition,
+                        off by default)
 
 With the default config (bands = all detail levels, orient = "all", no alpha cap, window starting at 0,
 compensation on) the result is identical to the released FreqEdit code.
@@ -48,6 +50,19 @@ class FreqEditConfig:
     qg_start: float = 0.7                   # "QG_time_scale" in the released code
     qg_end: float = 1.0
     qg_lambda: float = 0.0
+    # detail-energy matching (study addition, Kontext only; off unless hf_match_start < hf_match_end).
+    # On steps [int(hf_match_start * N), int(hf_match_end * N)) the predicted clean latent x0 = z - sigma * v
+    # is split by a J-level DWT; each chosen detail band is rescaled so that its energy does not exceed the
+    # same band of a reference latent, then v is rebuilt from the rescaled x0. Runs after injection / QG.
+    hf_match_start: float = 1.0
+    hf_match_end: float = 1.0
+    hf_match_bands: Tuple[str, ...] = ("D1", "D2")
+    hf_match_ref: str = "xk"                # "xk" = context image of this turn, "x1" = source image X^[1]
+    hf_match_mode: str = "global"           # "global" = per channel and orientation, "local" = sliding window
+    hf_match_window: int = 8                # window size (in band pixels) for mode "local"
+    hf_match_max_gain: float = 1.0          # 1.0 = only attenuate; > 1 also lets a band be amplified
+    # diagnostics: per-step band energies of the QG correction and the matching gains (pipe.freqedit_log)
+    log_bands: bool = False
 
     def bands(self):
         if self.inject_bands is None:
@@ -59,10 +74,64 @@ class FreqEditConfig:
             raise ValueError(f"inject_bands {bad} not valid for levels={self.levels}; choose from {sorted(valid)}")
         return bands
 
+    def check_hf_match(self):
+        valid = {f"D{j}" for j in range(1, self.levels + 1)}
+        bad = [b for b in self.hf_match_bands if b not in valid]
+        if bad:
+            raise ValueError(f"hf_match_bands {bad} not valid for levels={self.levels}; choose from {sorted(valid)}")
+        if self.hf_match_ref not in ("xk", "x1"):
+            raise ValueError(f"hf_match_ref must be 'xk' or 'x1', got {self.hf_match_ref!r}")
+        if self.hf_match_mode not in ("global", "local"):
+            raise ValueError(f"hf_match_mode must be 'global' or 'local', got {self.hf_match_mode!r}")
+
     def to_dict(self):
         d = asdict(self)
         d["inject_bands"] = list(self.bands())
+        d["hf_match_bands"] = list(self.hf_match_bands)
         return d
+
+
+def band_energy(pyramid, levels):
+    """Mean squared coefficient of each component of a dwt_pyramid, averaged over batch and channels."""
+    out = {"LL": pyramid[0].pow(2).mean().item()}
+    for i in range(1, levels + 1):
+        out[f"D{levels + 1 - i}"] = pyramid[i].pow(2).mean().item()
+    return out
+
+
+def match_band_energy(v, z, sigma, ref, wavelet="db4", levels=2, bands=("D1", "D2"), mode="global",
+                      window=8, max_gain=1.0, eps=1e-8):
+    """Rescale detail bands of the predicted clean latent so their energy matches `ref`.
+
+    v, z, ref: unpacked 4D (B, C, H, W) velocity, current latent and reference clean latent.
+    Flow matching: z = (1 - sigma) x0 + sigma * noise and v = noise - x0, so x0 = z - sigma * v.
+    Gain per band g = sqrt(E_ref / E_x0), clamped to [0, max_gain]; with max_gain = 1 a band is only attenuated.
+    Only the change is applied (v - delta / sigma), so a gain of 1 leaves v exactly as it was.
+    Returns the new v (same dtype) and {band: mean gain}.
+    """
+    dtype = v.dtype
+    v32, z32, r32 = v.float(), z.float(), ref.float()
+    x0 = z32 - sigma * v32
+    p = dwt_pyramid(x0, levels, wavelet)
+    r = dwt_pyramid(r32, levels, wavelet)
+    p_new = [t.clone() for t in p]
+    gains = {}
+    for b in bands:
+        i = levels + 1 - int(b[1:])                     # pyramid index of detail level D_j
+        c, cr = p[i], r[i]                              # (B, C, 3, h, w)
+        if mode == "global":
+            e = c.pow(2).mean(dim=(-2, -1), keepdim=True)
+            er = cr.pow(2).mean(dim=(-2, -1), keepdim=True)
+        else:
+            B, C, O, h, w = c.shape
+            pool = lambda t: F.avg_pool2d(t.pow(2).reshape(B, C * O, h, w), window, stride=1, padding=window // 2,
+                                          count_include_pad=False)[..., :h, :w].reshape(B, C, O, h, w)
+            e, er = pool(c), pool(cr)
+        g = (er / (e + eps)).sqrt().clamp(max=max_gain)
+        p_new[i] = c * g
+        gains[b] = g.mean().item()
+    delta = build_image_from_dwt_pyramid(p_new, wavelet) - build_image_from_dwt_pyramid(p, wavelet)
+    return (v32 - delta / sigma).to(dtype), gains
 
 
 def blend_bands(v_pred, v_ref, alpha_map, wavelet="db4", levels=2, bands=None, orient="all"):
@@ -122,8 +191,13 @@ class FreqEditController:
         self.qg_start = int(config.qg_start * n)
         self.qg_end = int(config.qg_end * n)
         self.bands = config.bands()
+        self.hf_start = int(config.hf_match_start * n)
+        self.hf_end = int(config.hf_match_end * n)
+        if self.hf_start < self.hf_end:
+            config.check_hf_match()
         self.backward_v = torch.zeros_like(latents)
         self.accumulated_cnt = 0
+        self.log = {"qg": {}, "hf_match": {}}  # filled only when config.log_bands
 
     # ---------------------------------------------------------------- schedule
     def inject(self, i):
@@ -132,6 +206,26 @@ class FreqEditController:
     def quality_guidance(self, i):
         # the released code uses `elif`: QG never runs on an injection step
         return self.cfg.qg_lambda > 0 and self.qg_start <= i < self.qg_end and not self.inject(i)
+
+    def hf_match(self, i):
+        return self.hf_start <= i < self.hf_end
+
+    # ---------------------------------------------------------------- detail-energy matching
+    def match(self, i, v, z, ref):
+        """v, z, ref unpacked (B, C, H, W); see match_band_energy."""
+        c = self.cfg
+        v_new, gains = match_band_energy(v, z, float(self.sigmas[i]), ref, wavelet=c.wavelet, levels=c.levels,
+                                         bands=c.hf_match_bands, mode=c.hf_match_mode, window=c.hf_match_window,
+                                         max_gain=c.hf_match_max_gain)
+        if c.log_bands:
+            self.log["hf_match"][i] = gains
+        return v_new
+
+    def log_qg(self, i, delta):
+        """Band energies of the QG correction (v_q - v), unpacked (B, C, H, W). No-op unless log_bands."""
+        if self.cfg.log_bands:
+            self.log["qg"][i] = band_energy(dwt_pyramid(delta.float(), self.cfg.levels, self.cfg.wavelet),
+                                            self.cfg.levels)
 
     # ---------------------------------------------------------------- injection
     def reference_velocity(self, i, latents, ref_latents):

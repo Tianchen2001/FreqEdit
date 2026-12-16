@@ -15,6 +15,15 @@ Examples:
     python run_chain.py --model kontext --method freqedit --image ../example_data/img_4.png --prompt-file prompts_pears.txt
     python run_chain.py --model kontext --method freqedit --image ../example_data/img_4.png --prompt-file prompts_pears.txt \
         --qg-lambda 0 --tag noQG
+
+Study additions (Kontext only):
+    --latent-chain      pass each output latent straight to the next turn as the context latent, so the chain
+                        is encoded once (turn 1) instead of decode -> 8-bit PNG -> encode every turn. PNGs are
+                        still decoded and saved for evaluation; latents are saved as latent_XX.pt for resume.
+    --hf-match-start    detail-energy matching of the predicted clean latent on the tail steps
+                        (see pipelines/freqedit_core.py, match_band_energy). Needs --method freqedit; with
+                        --inject-time-scale 0 --qg-lambda 0 it runs on top of native Kontext.
+    --log-bands         save per-step band energies of the QG correction and matching gains to bands_log.json
 """
 import argparse
 import datetime
@@ -85,6 +94,17 @@ def parse_args():
     ap.add_argument("--qg-lambda", type=float, default=None)
     ap.add_argument("--qg-end", type=float, default=1.0)
     ap.add_argument("--prompt-preserve", default="A high quality picture.")
+    # study additions (Kontext only)
+    ap.add_argument("--latent-chain", action="store_true",
+                    help="pass the output latent to the next turn instead of decode -> PNG -> encode")
+    ap.add_argument("--hf-match-start", type=float, default=None, help="e.g. 0.7; off when not given")
+    ap.add_argument("--hf-match-end", type=float, default=1.0)
+    ap.add_argument("--hf-match-bands", default="D1,D2")
+    ap.add_argument("--hf-match-ref", choices=["xk", "x1"], default="xk")
+    ap.add_argument("--hf-match-mode", choices=["global", "local"], default="global")
+    ap.add_argument("--hf-match-window", type=int, default=8)
+    ap.add_argument("--hf-match-max-gain", type=float, default=1.0)
+    ap.add_argument("--log-bands", action="store_true")
 
     # memory
     ap.add_argument("--offload", choices=["auto", "on", "off"], default="auto",
@@ -146,6 +166,13 @@ def freqedit_config(args):
     )
     if args.model == "kontext":
         cfg.qg_start, cfg.qg_end, cfg.qg_lambda = pick("qg_time_scale"), args.qg_end, pick("qg_lambda")
+        if args.hf_match_start is not None:
+            cfg.hf_match_start, cfg.hf_match_end = args.hf_match_start, args.hf_match_end
+            cfg.hf_match_bands = tuple(args.hf_match_bands.split(","))
+            cfg.hf_match_ref, cfg.hf_match_mode = args.hf_match_ref, args.hf_match_mode
+            cfg.hf_match_window, cfg.hf_match_max_gain = args.hf_match_window, args.hf_match_max_gain
+            cfg.check_hf_match()
+        cfg.log_bands = args.log_bands
     cfg.bands()  # validate the band names before loading the model
     return cfg
 
@@ -175,9 +202,22 @@ def git_commit():
         return None
 
 
+@torch.no_grad()
+def decode_latent(pipe, lat):
+    """Unpacked, normalised Kontext latent (B, 16, h, w) -> PIL image, as the pipeline decodes it."""
+    x = lat / pipe.vae.config.scaling_factor + pipe.vae.config.shift_factor
+    img = pipe.vae.decode(x.to(pipe.vae.dtype), return_dict=False)[0]
+    return pipe.image_processor.postprocess(img, output_type="pil")[0]
+
+
 def main():
     args = parse_args()
     prompts = load_prompts(args)
+    if args.model != "kontext" and (args.latent_chain or args.hf_match_start is not None or args.log_bands):
+        raise ValueError("--latent-chain, --hf-match-* and --log-bands are implemented for Kontext only")
+    if args.method == "native" and (args.hf_match_start is not None or args.log_bands):
+        raise ValueError("--hf-match-* / --log-bands need --method freqedit "
+                         "(use --inject-time-scale 0 --qg-lambda 0 to run them on top of native Kontext)")
 
     name = args.name or os.path.splitext(os.path.basename(args.image))[0]
     run = f"{args.model}_{args.method}" + (f"_{args.tag}" if args.tag else "")
@@ -194,6 +234,11 @@ def main():
         current = source
     else:
         current = load_image(os.path.join(out_dir, f"turn_{args.start_turn:02d}.png")).convert("RGB").resize(size)
+        if args.latent_chain:  # resume from the saved latent, not the PNG
+            lat_path = os.path.join(out_dir, f"latent_{args.start_turn:02d}.pt")
+            if not os.path.exists(lat_path):
+                raise FileNotFoundError(f"{lat_path} missing: a latent chain can only resume from a saved latent")
+            current = torch.load(lat_path).to("cuda", torch.bfloat16)
 
     fe_cfg = freqedit_config(args) if args.method == "freqedit" else None
     pipe, offload = build_pipe(args)
@@ -202,6 +247,8 @@ def main():
     call_kwargs = dict(height=args.size, width=args.size, num_inference_steps=args.steps)
     if args.model == "kontext":
         call_kwargs["guidance_scale"] = args.guidance
+    if args.latent_chain:
+        call_kwargs["output_type"] = "latent"
     if fe_cfg is not None:
         call_kwargs["freqedit_config"] = fe_cfg
         if args.model == "kontext":
@@ -214,6 +261,7 @@ def main():
         prompts_from=os.path.abspath(args.prompt_file) if args.prompt_file else f"param_prompts.prompts{args.prompt_idx}",
         turns=args.turns, seed_rule="turn k uses seed + k", seed=args.seed,
         source_image_for_quality_guidance=(args.model == "kontext" and args.method == "freqedit"),
+        latent_chain=args.latent_chain,
         pipe_call_kwargs={k: (v.to_dict() if k == "freqedit_config" else v) for k, v in call_kwargs.items()},
         cpu_offload=offload,
         versions=versions(),
@@ -243,10 +291,22 @@ def main():
             kw["source_image"] = source
 
         t0 = time.time()
-        current = pipe(**kw).images[0]
+        out = pipe(**kw).images
+        if args.latent_chain:
+            # packed latents -> unpacked (1, 16, h, w), normalised: the form the pipeline accepts as `image`
+            current = pipe._unpack_latents(out, args.size, args.size, pipe.vae_scale_factor)
+            torch.save(current.detach().cpu(), os.path.join(out_dir, f"latent_{k:02d}.pt"))
+            decode_latent(pipe, current).save(os.path.join(out_dir, f"turn_{k:02d}.png"))
+        else:
+            current = out[0]
+            current.save(os.path.join(out_dir, f"turn_{k:02d}.png"))
         log["turn_seconds"][k] = round(time.time() - t0, 1)
-
-        current.save(os.path.join(out_dir, f"turn_{k:02d}.png"))
+        if args.log_bands:
+            path = os.path.join(out_dir, "bands_log.json")
+            bl = json.load(open(path)) if os.path.exists(path) else {}
+            bl[str(k)] = pipe.freqedit_log
+            with open(path, "w") as f:
+                json.dump(bl, f)
         with open(cfg_path, "w") as f:
             json.dump(log, f, indent=2)
         print(f"saved turn_{k:02d}.png ({log['turn_seconds'][k]} s)")
