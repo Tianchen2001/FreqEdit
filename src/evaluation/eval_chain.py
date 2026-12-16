@@ -1,6 +1,6 @@
 """Per-turn metrics for chains produced by run_chain.py.
 
-Put this file in FreqEdit/src/ next to run_chain.py.
+Lives in FreqEdit/src/evaluation/; run from FreqEdit/src.
 
 Default: the FreqEdit similarity metrics, whole image, edited X[k+1] vs the source X[1]
 (X[1] = turn_00.png, X[k+1] = turn_{k:02d}.png):
@@ -12,19 +12,18 @@ The GPT-4o based metrics of FreqEdit (instruction following, consistency, qualit
 --extra adds our own metrics (not in FreqEdit):
     psnr_prev, lpips_prev                    vs the previous turn X[k]
     ll_mse, hf_mse, hf_energy, hf_ratio      2-level db4 on luminance; hf_ratio < 1 detail loss, > 1 noise gain
-    {region}_*                               the same, inside each box of --regions (whole-image columns stay)
+    {region}_*                               the same, inside each box of an optional --regions json
 
 Usage:
-    python eval_chain.py "output/*/*" --summary output/summary.csv
-    python eval_chain.py "output/*/*" --extra --regions regions.json --summary output/summary_extra.csv
-    python eval_chain.py "output/*/*" --reuse --summary output/summary.csv   # skip runs that already have metrics.json
+    python evaluation/eval_chain.py "../outputs/output_nostyle/*/*" --no-clip --summary ../outputs/output_nostyle/summary.csv
+    python evaluation/eval_chain.py "../outputs/output_nostyle/*/*" --reuse --summary ../outputs/output_nostyle/summary.csv   # skip runs that already have metrics.json
 
 Writes metrics.json / metrics.csv in every run folder, and with --summary:
     summary.csv         every image, run and turn in one table
     summary_table.csv   per run, averaged over images: cumulative mean at turns 1, 4, 7, 10 (FreqEdit Table 2 layout)
 
-regions.json maps the image folder name to boxes in normalized [x0, y0, x1, y1]:
-    {"img_1": {"grass": [0.02, 0.78, 0.30, 0.98]}, "img_4": {"background": [0.60, 0.02, 0.98, 0.22]}}
+A --regions json maps the image folder name to boxes in normalized [x0, y0, x1, y1], e.g.
+    {"img_1": {"grass": [0.02, 0.78, 0.30, 0.98]}}
 """
 import argparse
 import csv

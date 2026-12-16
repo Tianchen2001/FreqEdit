@@ -14,7 +14,7 @@ For each run folder and turn k (computed on downsampled 256x256 images, CIELAB, 
 Writes one row per (run, turn); the d_* columns are the change from turn 0.
 
 Run from FreqEdit/src:
-    python color_drift.py "output_vae/*/*" "output_identity/*/*" --out tables/color_drift.csv
+    python evaluation/color_drift.py "../outputs/output_vae/*/*" "../outputs/output_identity/*/*" --out ../tables/color_drift.csv
 """
 import argparse
 import glob

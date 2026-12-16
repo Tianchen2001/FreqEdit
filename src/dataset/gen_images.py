@@ -1,8 +1,7 @@
 """Generate candidate source images with FLUX.1-dev for the dataset.
 
-Put this file in FreqEdit/src/ (any folder works; it only needs diffusers).
-Example:
-    python gen_images.py --prompts ../data/gen_prompts.jsonl --out ../data/generated_candidates --seeds 0 1 2 3
+Run from FreqEdit/src:
+    python dataset/gen_images.py --prompts ../data/gen_prompts.jsonl --out ../data/generated_candidates --seeds 0 1 2 3
 
 Input: JSONL, one {"id", "category", "prompt"} per line.
 Output, under --out:

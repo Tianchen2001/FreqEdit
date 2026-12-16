@@ -1,6 +1,7 @@
 """Summary tables: model x method x category (and x source), cumulative metrics at turns 1 and 10.
 
-    python summarize.py output_identity output_identity_A1 output_identity_A2 --out tables/identity
+Run from FreqEdit/src:
+    python evaluation/summarize.py ../outputs/output_nostyle ../outputs/output_nostyle_A1 --out ../tables/nostyle_ablation
 """
 import argparse, os, re
 import pandas as pd

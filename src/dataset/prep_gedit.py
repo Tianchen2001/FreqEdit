@@ -1,7 +1,7 @@
 """Download GEdit-Bench and extract the raw (full-resolution) source images.
 
-Example (no GPU needed):
-    python prep_gedit.py --out ../data/gedit_raw --min-side 1024
+Run from FreqEdit/src (no GPU needed):
+    python dataset/prep_gedit.py --out ../data/gedit_raw --min-side 1024
 
 Output, under --out:
     images/{task_type}/{key}.{ext}     original bytes of input_image_raw, one file per unique image

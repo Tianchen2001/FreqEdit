@@ -6,13 +6,13 @@ Optional --artifacts adds a second, separate call per turn that compares X[k+1] 
 artifacts (noise, blur, saturation, ghosting, distortion). EdiVal-Agent (App. L) finds zero-shot VLMs
 unreliable as quality scorers, so use these flags to find chains worth looking at, not as a reported metric.
 
-Put in FreqEdit/src. Needs one of
+Run from FreqEdit/src. Needs one of
     pip install openai        and  export OPENAI_API_KEY=...   (--backend openai, model gpt-4o: as in FreqEdit)
     pip install google-genai  and  export GEMINI_API_KEY=...   (--backend gemini, e.g. gemini-2.5-flash)
 
-    python vlm_eval.py "output_nostyle/*/kontext_*" --summary vlm/nostyle_kontext.csv
-    python vlm_eval.py "output_nostyle_A3/*/kontext_freqedit" --tag A3 --summary vlm/nostyle_A3.csv
-    python vlm_eval.py "output_nostyle/*/kontext_*" --turns 1 5 10 --dry-run      # prints the plan and the cost
+    python evaluation/vlm_eval.py "../outputs/output_nostyle/*/kontext_*" --summary ../tables/vlm_nostyle_kontext.csv
+    python evaluation/vlm_eval.py "../outputs/output_nostyle_LC/*/kontext_*" --tag LC --summary ../tables/vlm_nostyle_LC.csv
+    python evaluation/vlm_eval.py "../outputs/output_nostyle/*/kontext_*" --turns 1 5 10 --dry-run      # prints the plan and the cost
 
 Per run folder it writes vlm.json (one entry per scored turn; re-runs only score what is missing) and
 the --summary csv: one row per image, run and turn, with if_score, if_reason and the artifact flags.

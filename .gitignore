@@ -73,17 +73,3 @@ data/real/raw/
 tables/
 figs/
 vlm/
-src/output_*/
-src/tables/
-src/vlm/
-src/logs/
-src/figs/
-__pycache__/
-outputs/
-tables/
-src/output_*/
-src/tables/
-src/vlm/
-src/logs/
-src/figs/
-__pycache__/

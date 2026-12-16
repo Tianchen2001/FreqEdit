@@ -18,9 +18,9 @@ crops.json (optional) moves the square crop for a real image:
     {"<gedit_key>": 0.3}     position along the long side, 0 = left/top, 0.5 = center (default), 1 = right/bottom
 
 Usage:
-    python build_dataset.py                     # dry run: prints the plan, writes nothing
-    python build_dataset.py --write
-    python build_dataset.py --write --crops crops.json --overwrite
+    python ../src/dataset/build_dataset.py                     # dry run: prints the plan, writes nothing
+    python ../src/dataset/build_dataset.py --write
+    python ../src/dataset/build_dataset.py --write --crops crops.json --overwrite
 """
 import argparse
 import csv
